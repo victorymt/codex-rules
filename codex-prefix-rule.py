@@ -122,15 +122,14 @@ def parse_rules(text: str) -> list[Rule]:
             fields = {kw.arg: kw.value for kw in call.keywords}
             if len(fields) != len(call.keywords):
                 raise RulesError("duplicate keyword argument")
-            for key in ("pattern", "decision"):
-                if key not in fields:
-                    raise RulesError(f"prefix_rule is missing {key}=...")
+            if "pattern" not in fields:
+                raise RulesError("prefix_rule is missing pattern=...")
             pattern = ast.literal_eval(fields["pattern"])
             if not isinstance(pattern, list) or not pattern or not all(
                 isinstance(item, str) for item in pattern
             ):
                 raise RulesError("pattern must be a non-empty list of strings")
-            decision = ast.literal_eval(fields["decision"])
+            decision = ast.literal_eval(fields["decision"]) if "decision" in fields else "allow"
             if decision not in DECISIONS:
                 raise RulesError(f"decision must be one of: {', '.join(DECISIONS)}")
             justification = None
@@ -692,6 +691,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("path", help="print the active rules file path")
     subparsers.add_parser("list", help="list configured prefix rules")
+    web = subparsers.add_parser("web", help="serve the local web UI on 127.0.0.1")
+    web.add_argument("--port", type=int, default=8765, help="HTTP port (default: 8765, 0: auto)")
     subparsers.add_parser("tui", help="open the hierarchical terminal UI")
     subparsers.add_parser(
         "organize", help="remove descendant rules already covered by parent rules"
@@ -721,6 +722,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.subcommand == "list":
             return command_list(path)
+        if args.subcommand == "web":
+            from codex_rules_web import serve
+
+            return serve(path, args.port, sys.modules[__name__])
         if args.subcommand == "tui":
             return run_tui(path)
         if args.subcommand == "organize":

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>授权规则 · Codex Rules</title>
+  <link rel="icon" href="/logo.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <div class="brand"><img src="/logo.svg" width="34" height="34" alt="">Codex Rules</div>
+    <div class="file"><i data-icon="file"></i><code id="file">正在读取规则文件…</code></div>
+    <div class="tools">
+      <span id="status">连接中</span>
+      <button id="reload" class="icon" title="重新加载规则" aria-label="重新加载规则" data-icon="refresh"></button>
+      <button id="theme" class="icon" title="切换主题" aria-label="切换主题" data-icon="moon"></button>
+      <button id="help" class="icon" title="使用帮助" aria-label="使用帮助" data-icon="help"></button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="heading">
+    <h1>授权规则</h1>
+    <div class="actions">
+      <button id="organize" disabled><i data-icon="broom"></i>整理规则</button>
+      <button id="new" class="primary" disabled><i data-icon="plus"></i>新建规则</button>
+    </div>
+  </div>
+  <p id="error" class="error" role="alert" hidden></p>
+  <div class="layout">
+    <section class="card collection" aria-label="规则列表">
+      <nav id="filters" aria-label="按策略筛选"></nav>
+      <div class="toolbar">
+        <label class="search"><i data-icon="search"></i>
+          <input type="search" id="query" placeholder="搜索命令前缀或说明…" aria-label="搜索命令前缀或说明" autocomplete="off">
+          <kbd>/</kbd>
+        </label>
+        <div class="switch">
+          <button id="list" aria-pressed="true" title="列表视图" aria-label="列表视图" data-icon="list"></button>
+          <button id="tree" aria-pressed="false" title="层级视图" aria-label="层级视图" data-icon="tree"></button>
+        </div>
+      </div>
+      <div class="columns table-head">
+        <button id="sort">命令前缀<i data-icon="sort"></i></button>
+        <span>策略</span><button id="line">行号<i data-icon="asc"></i></button><span>操作</span>
+      </div>
+      <div id="rows" tabindex="-1"></div>
+      <footer>
+        <span id="count" aria-live="polite"></span>
+        <button id="single" aria-pressed="false" title="筛选只指定程序名的规则" hidden></button>
+        <button id="redundant" aria-pressed="false" title="筛选被上级覆盖的规则" hidden></button>
+      </footer>
+    </section>
+    <aside>
+      <section class="card tester">
+        <div class="test-head">
+          <h2><i data-icon="terminal"></i>命令检查</h2>
+          <p>模拟规则匹配，不会执行命令。</p>
+          <svg viewBox="0 0 182 122" aria-hidden="true" class="motif">
+            <defs>
+              <pattern id="dots" width="11" height="11" patternUnits="userSpaceOnUse">
+                <circle r="1" cx="3" cy="3" fill="#76ddbd" opacity=".34"/>
+              </pattern>
+            </defs>
+            <rect width="182" height="122" fill="url(#dots)"/>
+            <g fill="none" stroke="#77d7b4" stroke-width="1.25" stroke-linejoin="round">
+              <path d="m111 56 44 23-44 24-44-24z" fill="#163f3b" opacity=".36"/>
+              <path d="m111 41 44 23-44 24-44-24z" fill="#185449" opacity=".7"/>
+              <path d="m111 26 44 23-44 24-44-24z" fill="#1c6456"/>
+              <path d="m99 44 12 6-12 6m13 0 9 5" stroke="#b6fbe1" stroke-width="3" stroke-linecap="round"/>
+            </g>
+          </svg>
+        </div>
+        <div class="test-body">
+          <form id="check">
+            <label><code>$</code><textarea id="probe" rows="1" aria-label="待检查命令" placeholder="git status" autocomplete="off" spellcheck="false" required></textarea></label>
+            <button class="primary" disabled>检查</button>
+          </form>
+          <div id="result" aria-live="polite" hidden></div>
+        </div>
+      </section>
+      <section class="card detail">
+        <div class="detail-head">
+          <h2><i data-icon="fileCode"></i>规则详情</h2>
+          <button class="icon" id="copy" aria-label="复制规则" title="复制规则" data-icon="copy"></button>
+        </div>
+        <div id="details"></div>
+      </section>
+    </aside>
+  </div>
+</main>
+<dialog id="modal" aria-labelledby="title">
+  <div class="dialog-head">
+    <h2 id="title"></h2>
+    <button id="close" class="icon" aria-label="关闭" data-icon="close"></button>
+  </div>
+  <div id="guide" hidden>
+    <h3>沙箱与授权</h3>
+    <p>沙箱限制命令能访问的文件和网络。Codex 请求在沙箱外运行时，先核对命令、理由和建议的前缀。批准一次只针对本次请求。保存前缀后，今后相同开头的命令也会匹配。</p>
+    <p>这里管理的是当前文件中的前缀规则。在 Codex CLI 中输入 <code>/permissions</code> 可调整沙箱范围和审批方式。其他规则文件也会影响实际执行。沙箱外运行不会自动获得管理员权限。</p>
+    <h3>前缀与策略</h3>
+    <p>一条规则会匹配以指定参数开头的命令。例如 <code>git</code> 也会匹配 <code>git push</code>。多条规则同时命中时，采用最严格的策略。</p>
+    <dl>
+      <dt>允许 · allow</dt><dd>放行匹配的沙箱外命令。只填写程序名会覆盖它的所有参数。</dd>
+      <dt>询问 · prompt</dt><dd>要求审批后执行。</dd>
+      <dt>禁止 · forbidden</dt><dd>阻止匹配的命令。</dd>
+    </dl>
+    <h3>使用技巧</h3>
+    <p>层级视图中可展开前缀，给中间节点配置规则。整理会移除被同等或更严格上级规则覆盖的子规则。</p>
+    <p>命令检查调用 <code>codex execpolicy check</code>，仅根据当前文件判断一条命令，不展开变量或执行 Shell 语法。</p>
+    <p>按 <kbd>/</kbd> 搜索，按 <kbd>Esc</kbd> 关闭弹窗。保存后可重启 Codex 以确保重新加载文件。</p>
+  </div>
+  <form id="editor" hidden>
+    <label>命令前缀<textarea id="command" rows="2" autocomplete="off" spellcheck="false" required placeholder="例如 git push"></textarea></label>
+    <p>按空格分隔参数，含空格的参数请用引号包裹。</p>
+    <fieldset><legend>授权策略</legend><div id="choices"></div></fieldset>
+    <label>说明 <small>选填</small><textarea id="reason" rows="3" placeholder="记录这条规则的用途"></textarea></label>
+  </form>
+  <div id="changes" hidden></div>
+  <p id="dialog-error" class="error" role="alert" hidden></p>
+  <div class="dialog-actions">
+    <button id="back">取消</button>
+    <button id="review" type="submit" form="editor" class="primary">预览变更</button>
+    <button id="apply" class="primary" hidden>确认保存</button>
+  </div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>
