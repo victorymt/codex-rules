@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import ast
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -84,95 +83,64 @@ def _matching_paren(text: str, opening: int) -> int:
     raise RulesError("unterminated prefix_rule(...) block")
 
 
-def _bracketed_value(text: str, key: str) -> str:
-    match = re.search(rf"\b{re.escape(key)}\s*=\s*\[", text)
-    if not match:
-        raise RulesError(f"prefix_rule is missing {key}=...")
-    opening = text.find("[", match.start())
-    depth = 0
-    index = opening
-    while index < len(text):
-        char = text[index]
-        if char in "'\"":
-            index = _skip_string(text, index)
-            continue
-        if char == "[":
-            depth += 1
-        elif char == "]":
-            depth -= 1
-            if depth == 0:
-                return text[opening : index + 1]
-        index += 1
-    raise RulesError(f"unterminated {key}=[...] value")
-
-
-def _string_value(text: str, key: str, required: bool = True) -> str | None:
-    match = re.search(rf"\b{re.escape(key)}\s*=\s*", text)
-    if not match:
-        if required:
-            raise RulesError(f"prefix_rule is missing {key}=...")
-        return None
-    index = match.end()
-    while index < len(text) and text[index].isspace():
-        index += 1
-    if index >= len(text) or text[index] not in "'\"":
-        raise RulesError(f"{key} must be a string")
-    end = _skip_string(text, index)
-    try:
-        value = ast.literal_eval(text[index:end])
-    except (SyntaxError, ValueError) as exc:
-        raise RulesError(f"invalid {key} string: {exc}") from exc
-    if not isinstance(value, str):
-        raise RulesError(f"{key} must be a string")
-    return value
-
-
 def _iter_rule_blocks(text: str) -> Iterable[tuple[int, int, str]]:
     cursor = 0
     token = "prefix_rule"
-    while True:
-        start = text.find(token, cursor)
-        if start < 0:
-            return
-        before = text[start - 1] if start else " "
-        after_index = start + len(token)
-        after = text[after_index] if after_index < len(text) else " "
-        if (before.isalnum() or before == "_") or (after.isalnum() or after == "_"):
-            cursor = after_index
+    while cursor < len(text):
+        char = text[cursor]
+        if char == "#":
+            newline = text.find("\n", cursor)
+            cursor = len(text) if newline < 0 else newline + 1
             continue
-        opening = after_index
+        if char in "'\"":
+            cursor = _skip_string(text, cursor)
+            continue
+        if not text.startswith(token, cursor):
+            cursor += 1
+            continue
+        start = cursor
+        cursor += len(token)
+        if start and (text[start - 1].isalnum() or text[start - 1] in "_."):
+            continue
+        opening = cursor
         while opening < len(text) and text[opening].isspace():
             opening += 1
         if opening >= len(text) or text[opening] != "(":
-            cursor = after_index
             continue
         closing = _matching_paren(text, opening)
-        yield start, closing + 1, text[opening + 1 : closing]
+        yield start, closing + 1, text[opening : closing + 1]
         cursor = closing + 1
 
 
 def parse_rules(text: str) -> list[Rule]:
     rules: list[Rule] = []
-    for start, end, body in _iter_rule_blocks(text):
+    for start, end, arguments in _iter_rule_blocks(text):
+        line = text.count("\n", 0, start) + 1
         try:
-            raw_pattern = _bracketed_value(body, "pattern")
-            pattern = ast.literal_eval(raw_pattern)
+            # Parse only this call. Never evaluate the file or unrelated fields.
+            call = ast.parse("prefix_rule" + arguments, mode="eval").body
+            fields = {kw.arg: kw.value for kw in call.keywords}
+            if len(fields) != len(call.keywords):
+                raise RulesError("duplicate keyword argument")
+            for key in ("pattern", "decision"):
+                if key not in fields:
+                    raise RulesError(f"prefix_rule is missing {key}=...")
+            pattern = ast.literal_eval(fields["pattern"])
             if not isinstance(pattern, list) or not pattern or not all(
                 isinstance(item, str) for item in pattern
             ):
                 raise RulesError("pattern must be a non-empty list of strings")
-            decision = _string_value(body, "decision")
+            decision = ast.literal_eval(fields["decision"])
             if decision not in DECISIONS:
-                raise RulesError(
-                    f"decision must be one of: {', '.join(DECISIONS)}"
-                )
-            justification = _string_value(body, "justification", required=False)
+                raise RulesError(f"decision must be one of: {', '.join(DECISIONS)}")
+            justification = None
+            if "justification" in fields:
+                justification = ast.literal_eval(fields["justification"])
+                if not isinstance(justification, str):
+                    raise RulesError("justification must be a string")
         except (SyntaxError, ValueError, RulesError) as exc:
-            line = text.count("\n", 0, start) + 1
             raise RulesError(f"invalid prefix_rule at line {line}: {exc}") from exc
-        rules.append(
-            Rule(tuple(pattern), decision, justification, start, end, text.count("\n", 0, start) + 1)
-        )
+        rules.append(Rule(tuple(pattern), decision, justification, start, end, line))
     return rules
 
 
@@ -250,11 +218,15 @@ def redundant_descendant_rules(rules: list[Rule]) -> list[Rule]:
     return redundant
 
 
-def organize_rules(path: Path) -> list[Rule]:
-    text = read_rules(path)
+def organize_rules_text(text: str) -> tuple[str, list[Rule]]:
     redundant = redundant_descendant_rules(parse_rules(text))
+    return _remove_rules_from_text(text, redundant), redundant
+
+
+def organize_rules(path: Path) -> list[Rule]:
+    text, redundant = organize_rules_text(read_rules(path))
     if redundant:
-        write_rules(path, _remove_rules_from_text(text, redundant))
+        write_rules(path, text)
     return redundant
 
 
@@ -279,18 +251,17 @@ def redundant_rules_after_add(rules: list[Rule], added: Rule) -> list[Rule]:
     ]
 
 
-def add_rule(
-    path: Path,
+def add_rule_text(
+    text: str,
     pattern: list[str],
     decision: str,
     justification: str | None,
     replace: bool,
-) -> AddResult:
+) -> tuple[str, AddResult]:
     if not pattern or any(not item for item in pattern):
         raise RulesError("pattern must contain at least one non-empty argument")
     if decision not in DECISIONS:
         raise RulesError(f"decision must be one of: {', '.join(DECISIONS)}")
-    text = read_rules(path)
     rules = parse_rules(text)
     matches = [rule for rule in rules if rule.pattern == tuple(pattern)]
     if matches and not replace:
@@ -305,26 +276,40 @@ def add_rule(
     redundant = redundant_rules_after_add(updated_rules, updated_rules[-1])
     if redundant:
         text = _remove_rules_from_text(text, redundant)
-    write_rules(path, text)
     target = tuple(pattern)
     retained = any(
         rule.pattern == target and rule.decision == decision
         for rule in parse_rules(text)
     )
-    return AddResult(
+    return text, AddResult(
         action="replaced" if matches else "added",
         removed=tuple(redundant),
         retained=retained,
     )
 
 
+def add_rule(
+    path: Path,
+    pattern: list[str],
+    decision: str,
+    justification: str | None,
+    replace: bool,
+) -> AddResult:
+    text, result = add_rule_text(read_rules(path), pattern, decision, justification, replace)
+    write_rules(path, text)
+    return result
+
+
+def remove_rule_text(text: str, pattern: list[str]) -> tuple[str, int]:
+    matches = [rule for rule in parse_rules(text) if rule.pattern == tuple(pattern)]
+    return _remove_rules_from_text(text, matches), len(matches)
+
+
 def remove_rule(path: Path, pattern: list[str]) -> int:
-    text = read_rules(path)
-    rules = parse_rules(text)
-    matches = [rule for rule in rules if rule.pattern == tuple(pattern)]
-    if matches:
-        write_rules(path, _remove_rules_from_text(text, matches))
-    return len(matches)
+    text, count = remove_rule_text(read_rules(path), pattern)
+    if count:
+        write_rules(path, text)
+    return count
 
 
 def command_list(path: Path) -> int:
